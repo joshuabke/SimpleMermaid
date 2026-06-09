@@ -20,6 +20,7 @@
 	};
 	var PAN = 80;
 	var ZOOM = 0.2;
+	var WHEEL = 0.0015;
 	var MAX = 2;
 	var loadP;
 	var initTheme = null;
@@ -29,7 +30,10 @@
 	var obs;
 	var themeObs;
 	var themeTimer;
-	var fsBound = false;
+	var overlay = null;
+	var overlayActive = null;
+	var overlayKeysBound = false;
+	var pageScrollY = 0;
 
 	function load() {
 		if ( !loadP ) {
@@ -179,18 +183,175 @@
 		}
 	}
 
-	function centerFs( s ) {
-		window.requestAnimationFrame( function () {
-			window.requestAnimationFrame( function () {
-				if ( document.fullscreenElement !== s.root ) {
-					return;
-				}
-
-				s.x = ( s.scroll.clientWidth - s.w * s.scale ) / 2;
-				s.y = ( s.scroll.clientHeight - s.h * s.scale ) / 2;
-				layout( s );
-			} );
+	function anyOverlayOpen() {
+		return items.some( function ( item ) {
+			return item.overlayOpen;
 		} );
+	}
+
+	function ensureOverlayShell() {
+		var shell;
+
+		if ( overlay ) {
+			return overlay;
+		}
+
+		shell = el( 'div', 'simple-mermaid-overlay' );
+		shell.hidden = true;
+		shell.scrim = el( 'div', 'simple-mermaid-overlay__scrim' );
+		shell.panel = el( 'div', 'simple-mermaid-overlay__panel' );
+		shell.appendChild( shell.scrim );
+		shell.appendChild( shell.panel );
+		shell.scrim.addEventListener( 'click', function () {
+			if ( overlayActive ) {
+				closeOverlay( overlayActive );
+			}
+		} );
+		document.body.appendChild( shell );
+		overlay = shell;
+		return overlay;
+	}
+
+	function hideOverlayShell() {
+		if ( overlay ) {
+			overlay.hidden = true;
+		}
+	}
+
+	function lockPageScroll() {
+		var locked = document.documentElement.classList.contains( 'simple-mermaid-overlay-open' );
+
+		if ( !locked ) {
+			pageScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+
+			if ( document.body ) {
+				document.body.style.top = -pageScrollY + 'px';
+			}
+		}
+
+		document.documentElement.classList.add( 'simple-mermaid-overlay-open' );
+
+		if ( document.body ) {
+			document.body.classList.add( 'simple-mermaid-overlay-open' );
+		}
+	}
+
+	function unlockPageScroll() {
+		if ( anyOverlayOpen() ) {
+			return;
+		}
+
+		document.documentElement.classList.remove( 'simple-mermaid-overlay-open' );
+
+		if ( document.body ) {
+			document.body.classList.remove( 'simple-mermaid-overlay-open' );
+			document.body.style.top = '';
+		}
+
+		window.requestAnimationFrame( function () {
+			window.scrollTo( 0, pageScrollY );
+		} );
+	}
+
+	function clearAnchor( s ) {
+		if ( s.anchor && s.anchor.parentNode ) {
+			s.anchor.parentNode.removeChild( s.anchor );
+		}
+
+		s.anchor = null;
+		s.anchorParent = null;
+		s.anchorNext = null;
+	}
+
+	function restoreAnchor( s ) {
+		if ( s.anchor && s.anchor.parentNode ) {
+			s.anchor.parentNode.insertBefore( s.root, s.anchor );
+		} else if ( s.anchorParent && s.anchorParent.isConnected ) {
+			if ( s.anchorNext && s.anchorNext.parentNode === s.anchorParent ) {
+				s.anchorParent.insertBefore( s.root, s.anchorNext );
+			} else {
+				s.anchorParent.appendChild( s.root );
+			}
+		}
+
+		clearAnchor( s );
+	}
+
+	function leaveOverlay( s, restoreNode ) {
+		if ( !s.overlayOpen ) {
+			return;
+		}
+
+		s.overlayOpen = false;
+		s.root.classList.remove( 'simple-mermaid--overlay' );
+
+		if ( restoreNode ) {
+			restoreAnchor( s );
+		} else {
+			clearAnchor( s );
+		}
+
+		if ( overlayActive === s ) {
+			overlayActive = null;
+		}
+
+		if ( !anyOverlayOpen() ) {
+			hideOverlayShell();
+		}
+	}
+
+	function syncOverlayUi( s ) {
+		var on = s.overlayOpen;
+
+		s.expandBtn.classList.toggle( 'is-active', on );
+		s.expandBtn.setAttribute( 'aria-pressed', on ? 'true' : 'false' );
+		s.actions.hidden = on;
+		s.ctrls.hidden = !on;
+
+		if ( !on ) {
+			reset( s );
+		}
+	}
+
+	function openOverlay( s ) {
+		var shell;
+
+		if ( s.overlayOpen || !document.body ) {
+			return;
+		}
+
+		if ( overlayActive && overlayActive !== s ) {
+			closeOverlay( overlayActive );
+		}
+
+		shell = ensureOverlayShell();
+		s.anchorParent = s.root.parentNode;
+		s.anchorNext = s.root.nextSibling;
+		s.anchor = document.createComment( 'simple-mermaid-overlay-anchor' );
+
+		if ( s.anchorParent ) {
+			s.anchorParent.insertBefore( s.anchor, s.root );
+		}
+
+		shell.panel.appendChild( s.root );
+		shell.hidden = false;
+		s.overlayOpen = true;
+		overlayActive = s;
+		s.root.classList.add( 'simple-mermaid--overlay' );
+		lockPageScroll();
+		syncOverlayUi( s );
+		s.needsCenter = true;
+		centerView( s );
+	}
+
+	function closeOverlay( s ) {
+		if ( !s.overlayOpen ) {
+			return;
+		}
+
+		leaveOverlay( s, true );
+		unlockPageScroll();
+		syncOverlayUi( s );
 	}
 
 	function reset( s ) {
@@ -200,11 +361,45 @@
 		layout( s );
 	}
 
-	function resetFs( s ) {
+	function applyCenterView( s ) {
+		var cw = s.scroll.clientWidth;
+		var ch = s.scroll.clientHeight;
+
+		if ( !cw || !ch ) {
+			return false;
+		}
+
+		s.x = ( cw - s.w * s.scale ) / 2;
+		s.y = ( ch - s.h * s.scale ) / 2;
+		layout( s );
+		s.needsCenter = false;
+		return true;
+	}
+
+	function centerView( s ) {
+		var attempts = 0;
+
+		function step() {
+			if ( !s.overlayOpen ) {
+				return;
+			}
+
+			if ( applyCenterView( s ) || attempts >= 24 ) {
+				return;
+			}
+
+			attempts++;
+			window.requestAnimationFrame( step );
+		}
+
+		window.requestAnimationFrame( step );
+	}
+
+	function resetView( s ) {
 		reset( s );
 
-		if ( document.fullscreenElement === s.root ) {
-			centerFs( s );
+		if ( s.overlayOpen ) {
+			centerView( s );
 		}
 	}
 
@@ -315,37 +510,19 @@
 		} );
 	}
 
-	function syncFs() {
-		var fs = document.fullscreenElement || null;
-
+	function pruneItems() {
 		items = items.filter( function ( s ) {
-			return document.body && document.body.contains( s.root );
-		} );
-
-		items.forEach( function ( s ) {
-			var on = fs === s.root;
-			var wasOn = !!s.fs;
-
-			if ( !on ) {
-				reset( s );
-			} else if ( !wasOn ) {
-				centerFs( s );
+			if ( document.body && document.body.contains( s.root ) ) {
+				return true;
 			}
 
-			s.fsBtn.classList.toggle( 'is-active', on );
-			s.fsBtn.setAttribute( 'aria-pressed', on ? 'true' : 'false' );
-			s.actions.hidden = on;
-			s.ctrls.hidden = !on;
-			s.fs = on;
-		} );
-	}
+			if ( s.overlayOpen ) {
+				leaveOverlay( s, false );
+				unlockPageScroll();
+			}
 
-	function exitFs() {
-		if ( document.exitFullscreen ) {
-			document.exitFullscreen().catch( function ( err ) {
-				console.error( 'SimpleMermaid:', err );
-			} );
-		}
+			return false;
+		} );
 	}
 
 	function pulseCopy( s ) {
@@ -439,8 +616,8 @@
 
 			layout( s );
 
-			if ( document.fullscreenElement === s.root ) {
-				centerFs( s );
+			if ( s.overlayOpen ) {
+				centerView( s );
 			}
 
 			s.root.setAttribute( 'data-mermaid-state', 'rendered' );
@@ -448,7 +625,7 @@
 	}
 
 	function pan( s, dx, dy ) {
-		if ( document.fullscreenElement !== s.root ) {
+		if ( !s.overlayOpen ) {
 			return;
 		}
 
@@ -467,19 +644,13 @@
 			} );
 	}
 
-	function toggleFs( s ) {
-		if ( !s.root.requestFullscreen ) {
+	function toggleOverlay( s ) {
+		if ( s.overlayOpen ) {
+			closeOverlay( s );
 			return;
 		}
 
-		if ( document.fullscreenElement === s.root ) {
-			exitFs();
-			return;
-		}
-
-		s.root.requestFullscreen().catch( function ( err ) {
-			console.error( 'SimpleMermaid:', err );
-		} );
+		openOverlay( s );
 	}
 
 	function zoom( s, step ) {
@@ -489,6 +660,198 @@
 			s.scroll.clientWidth / 2,
 			s.scroll.clientHeight / 2
 		);
+	}
+
+	function localPoint( s, clientX, clientY ) {
+		var rect = s.scroll.getBoundingClientRect();
+
+		return {
+			x: clientX - rect.left,
+			y: clientY - rect.top
+		};
+	}
+
+	function gestureSkip( target ) {
+		return !!target.closest(
+			'.simple-mermaid-btn, .simple-mermaid-controls, .simple-mermaid-actions'
+		);
+	}
+
+	function ensureOverlayResizeObs( s ) {
+		if ( s.overlayResizeObs || !window.ResizeObserver ) {
+			return;
+		}
+
+		s.overlayResizeObs = new ResizeObserver( function () {
+			if ( s.needsCenter && s.overlayOpen ) {
+				applyCenterView( s );
+			}
+		} );
+		s.overlayResizeObs.observe( s.scroll );
+	}
+
+	function bindGestures( s ) {
+		var pointers = new Map();
+		var drag = null;
+		var pinch = null;
+
+		function pinchMetrics() {
+			var pts = Array.from( pointers.values() );
+
+			if ( pts.length < 2 ) {
+				return null;
+			}
+
+			return {
+				dist: Math.hypot( pts[ 0 ].x - pts[ 1 ].x, pts[ 0 ].y - pts[ 1 ].y ),
+				x: ( pts[ 0 ].x + pts[ 1 ].x ) / 2,
+				y: ( pts[ 0 ].y + pts[ 1 ].y ) / 2
+			};
+		}
+
+		function startDrag( id, x, y ) {
+			drag = {
+				id: id,
+				startX: x,
+				startY: y,
+				originX: s.x,
+				originY: s.y
+			};
+			s.scroll.classList.add( 'is-dragging' );
+		}
+
+		function clearDrag() {
+			drag = null;
+			s.scroll.classList.remove( 'is-dragging' );
+		}
+
+		function onPointerDown( e ) {
+			var metrics;
+			var local;
+
+			if ( !s.overlayOpen || gestureSkip( e.target ) ) {
+				return;
+			}
+
+			if ( e.pointerType === 'mouse' && e.button !== 0 ) {
+				return;
+			}
+
+			pointers.set( e.pointerId, { x: e.clientX, y: e.clientY } );
+
+			if ( pointers.size === 2 ) {
+				clearDrag();
+				metrics = pinchMetrics();
+
+				if ( !metrics || metrics.dist === 0 ) {
+					return;
+				}
+
+				local = localPoint( s, metrics.x, metrics.y );
+				pinch = {
+					dist: metrics.dist,
+					scale: s.scale,
+					x: local.x,
+					y: local.y,
+					originX: s.x,
+					originY: s.y
+				};
+			} else if ( pointers.size === 1 ) {
+				pinch = null;
+				startDrag( e.pointerId, e.clientX, e.clientY );
+			}
+
+			if ( s.scroll.setPointerCapture ) {
+				s.scroll.setPointerCapture( e.pointerId );
+			}
+		}
+
+		function onPointerMove( e ) {
+			var metrics;
+			var local;
+			var ratio;
+
+			if ( !s.overlayOpen || !pointers.has( e.pointerId ) ) {
+				return;
+			}
+
+			pointers.set( e.pointerId, { x: e.clientX, y: e.clientY } );
+
+			if ( pointers.size >= 2 && pinch ) {
+				e.preventDefault();
+				metrics = pinchMetrics();
+
+				if ( !metrics || metrics.dist === 0 ) {
+					return;
+				}
+
+				ratio = metrics.dist / pinch.dist;
+				s.scale = clamp( pinch.scale * ratio, 0.5, 4 );
+				s.x = pinch.x - ( pinch.x - pinch.originX ) * ( s.scale / pinch.scale );
+				s.y = pinch.y - ( pinch.y - pinch.originY ) * ( s.scale / pinch.scale );
+				layout( s );
+				return;
+			}
+
+			if ( pointers.size === 1 && drag && drag.id === e.pointerId ) {
+				e.preventDefault();
+				s.x = drag.originX + ( e.clientX - drag.startX );
+				s.y = drag.originY + ( e.clientY - drag.startY );
+				layout( s );
+			}
+		}
+
+		function onPointerEnd( e ) {
+			var id;
+			var pt;
+
+			pointers.delete( e.pointerId );
+
+			if ( drag && drag.id === e.pointerId ) {
+				clearDrag();
+			}
+
+			if ( pointers.size < 2 ) {
+				pinch = null;
+			}
+
+			if ( pointers.size === 1 && s.overlayOpen ) {
+				id = pointers.keys().next().value;
+				pt = pointers.get( id );
+
+				if ( pt ) {
+					startDrag( id, pt.x, pt.y );
+				}
+			}
+
+			if ( s.scroll.releasePointerCapture ) {
+				try {
+					s.scroll.releasePointerCapture( e.pointerId );
+				} catch ( err ) {
+					// Pointer was not captured.
+				}
+			}
+		}
+
+		function onWheel( e ) {
+			var pt;
+			var step;
+
+			if ( !s.overlayOpen || gestureSkip( e.target ) ) {
+				return;
+			}
+
+			e.preventDefault();
+			pt = localPoint( s, e.clientX, e.clientY );
+			step = -e.deltaY * WHEEL;
+			zoomTo( s, s.scale + step, pt.x, pt.y );
+		}
+
+		s.scroll.addEventListener( 'pointerdown', onPointerDown );
+		s.scroll.addEventListener( 'pointermove', onPointerMove );
+		s.scroll.addEventListener( 'pointerup', onPointerEnd );
+		s.scroll.addEventListener( 'pointercancel', onPointerEnd );
+		s.scroll.addEventListener( 'wheel', onWheel, { passive: false } );
 	}
 
 	function syncThemeLater() {
@@ -514,13 +877,17 @@
 		} );
 	}
 
-	function ensureFs() {
-		if ( fsBound ) {
+	function ensureOverlayKeys() {
+		if ( overlayKeysBound ) {
 			return;
 		}
 
-		document.addEventListener( 'fullscreenchange', syncFs );
-		fsBound = true;
+		document.addEventListener( 'keydown', function ( e ) {
+			if ( e.key === 'Escape' && overlayActive ) {
+				closeOverlay( overlayActive );
+			}
+		} );
+		overlayKeysBound = true;
 	}
 
 	function mount(node) {
@@ -537,10 +904,14 @@
 			queued: false,
 			busy: false,
 			requeue: false,
-			fs: false
+			overlayOpen: false,
+			anchorParent: null,
+			anchorNext: null,
+			anchor: null,
+			needsCenter: false
 		};
 		var actions = el( 'div', 'simple-mermaid-actions' );
-		var fsBtn = btn( 'Toggle fullscreen', I.fs, 'simple-mermaid-top-btn' );
+		var expandBtn = btn( 'Expand viewer', I.fs, 'simple-mermaid-top-btn' );
 		var copyBtn = btn( COPY.idle.title, COPY.idle.icon, 'simple-mermaid-top-btn' );
 		var ctrls = el( 'div', 'simple-mermaid-controls' );
 		var pad = el( 'div', 'simple-mermaid-pad' );
@@ -551,7 +922,7 @@
 		var surf = el( 'div', 'simple-mermaid-surface' );
 		var canvas = el( 'div', 'simple-mermaid-canvas' );
 		var err = el( 'div', 'simple-mermaid-error' );
-		var exitBtn = btn( 'Close fullscreen', I.exit, 'simple-mermaid-ctl' );
+		var exitBtn = btn( 'Close viewer', I.exit, 'simple-mermaid-ctl' );
 		var plusBtn = btn( 'Zoom in', I.plus, 'simple-mermaid-ctl' );
 		var minusBtn = btn( 'Zoom out', I.minus, 'simple-mermaid-ctl' );
 		var upBtn = btn( 'Pan up', I.up, 'simple-mermaid-ctl simple-mermaid-pad__up' );
@@ -569,9 +940,9 @@
 		ctrls.hidden = true;
 		err.hidden = true;
 		err.setAttribute( 'role', 'status' );
-		fsBtn.setAttribute( 'aria-pressed', 'false' );
+		expandBtn.setAttribute( 'aria-pressed', 'false' );
 
-		actions.appendChild( fsBtn );
+		actions.appendChild( expandBtn );
 		actions.appendChild( copyBtn );
 		zoomCol.appendChild( exitBtn );
 		zoomCol.appendChild( plusBtn );
@@ -593,13 +964,15 @@
 		node.appendChild( viewport );
 		node.appendChild( err );
 
-		fsBtn.addEventListener( 'click', function () {
-			toggleFs( s );
+		expandBtn.addEventListener( 'click', function () {
+			toggleOverlay( s );
 		} );
 		copyBtn.addEventListener( 'click', function () {
 			copy( s );
 		} );
-		exitBtn.addEventListener( 'click', exitFs );
+		exitBtn.addEventListener( 'click', function () {
+			closeOverlay( s );
+		} );
 		plusBtn.addEventListener( 'click', function () {
 			zoom( s, ZOOM );
 		} );
@@ -613,7 +986,7 @@
 			pan( s, PAN, 0 );
 		} );
 		resetBtn.addEventListener( 'click', function () {
-			resetFs( s );
+			resetView( s );
 		} );
 		rightBtn.addEventListener( 'click', function () {
 			pan( s, -PAN, 0 );
@@ -628,12 +1001,15 @@
 		s.err = err;
 		s.actions = actions;
 		s.ctrls = ctrls;
-		s.fsBtn = fsBtn;
+		s.expandBtn = expandBtn;
 		s.copyBtn = copyBtn;
 
+		bindGestures( s );
+		ensureOverlayResizeObs( s );
 		layout( s );
 		items.push( s );
-		syncFs();
+		pruneItems();
+		syncOverlayUi( s );
 
 		if ( near( node ) || !obs ) {
 			queue( s, true );
@@ -650,7 +1026,7 @@
 		}
 
 		ensureThemeObs();
-		ensureFs();
+		ensureOverlayKeys();
 		ensureObs();
 		nodes.forEach( mount );
 	}

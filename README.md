@@ -32,7 +32,7 @@ graph LR
 
 ## UI Controls
 
-- Diagram overlay buttons: `Copy`, `Fullscreen`
+- Diagram overlay buttons: `Copy`, `Expand viewer`
 - Copy button: shows `Copied` feedback after copying the Mermaid source
-- Fullscreen only: zoom in/out, directional pan, reset view, and exit
+- Expanded viewer (tab overlay, MultimediaViewer-style): drag/pinch/wheel zoom, directional pan, reset view, close, and Escape
 - Dark mode: Mermaid theme follows MediaWiki skin theme classes, and component colors follow Codex design tokens
