@@ -30,6 +30,8 @@
 	var obs;
 	var themeObs;
 	var themeTimer;
+	var themeObsReady = false;
+	var prefersColorMq;
 	var overlay = null;
 	var overlayActive = null;
 	var overlayKeysBound = false;
@@ -158,11 +160,26 @@
 	function isDark() {
 		var html = document.documentElement;
 
-		return html.classList.contains( 'skin-theme-clientpref-night' ) || (
-			html.classList.contains( 'skin-theme-clientpref-os' ) &&
-			window.matchMedia &&
-			window.matchMedia( '(prefers-color-scheme: dark)' ).matches
-		);
+		if ( html.classList.contains( 'skin-theme-clientpref-night' ) ) {
+			return true;
+		}
+
+		if ( html.classList.contains( 'skin-theme-clientpref-day' ) ) {
+			return false;
+		}
+
+		if ( html.classList.contains( 'skin-theme-clientpref-os' ) ) {
+			return !!(
+				window.matchMedia &&
+				window.matchMedia( '(prefers-color-scheme: dark)' ).matches
+			);
+		}
+
+		return false;
+	}
+
+	function mermaidTheme() {
+		return isDark() ? 'dark' : 'default';
 	}
 
 	function layout( s ) {
@@ -565,7 +582,7 @@
 	function renderOne( s, m ) {
 		var id = 'simple-mermaid-' + Date.now() + '-' + Math.random().toString( 36 ).slice( 2 );
 		var token = ++s.token;
-		var theme = isDark() ? 'dark' : 'default';
+		var theme = mermaidTheme();
 
 		s.root.setAttribute( 'data-mermaid-state', 'loading' );
 		s.theme = theme;
@@ -858,7 +875,7 @@
 		clearTimeout( themeTimer );
 		themeTimer = setTimeout( function () {
 			items.forEach( function ( s ) {
-				if ( document.body && document.body.contains( s.root ) && s.theme !== ( isDark() ? 'dark' : 'default' ) ) {
+				if ( document.body && document.body.contains( s.root ) && s.theme !== mermaidTheme() ) {
 					queue( s, true );
 				}
 			} );
@@ -866,15 +883,29 @@
 	}
 
 	function ensureThemeObs() {
-		if ( themeObs || !window.MutationObserver || !document.body ) {
+		if ( themeObsReady ) {
 			return;
 		}
 
-		themeObs = new MutationObserver( syncThemeLater );
-		themeObs.observe( document.documentElement, {
-			attributes: true,
-			attributeFilter: [ 'class' ]
-		} );
+		themeObsReady = true;
+
+		if ( window.MutationObserver && document.body ) {
+			themeObs = new MutationObserver( syncThemeLater );
+			themeObs.observe( document.documentElement, {
+				attributes: true,
+				attributeFilter: [ 'class' ]
+			} );
+		}
+
+		if ( window.matchMedia ) {
+			prefersColorMq = window.matchMedia( '(prefers-color-scheme: dark)' );
+
+			if ( prefersColorMq.addEventListener ) {
+				prefersColorMq.addEventListener( 'change', syncThemeLater );
+			} else if ( prefersColorMq.addListener ) {
+				prefersColorMq.addListener( syncThemeLater );
+			}
+		}
 	}
 
 	function ensureOverlayKeys() {
